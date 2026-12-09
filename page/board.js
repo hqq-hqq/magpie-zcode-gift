@@ -37,7 +37,27 @@ let clearedRequest = null  // 已清理过的无人认领旧请求
 
 // —— 面板可见性 ——
 // 沙箱页面不能联网，上行只有 magpie.options.set（触发插件重载，插件加载时
-// 通知后台）。用 rAF 判断自己是否真的被渲染：切走 / magpie 最小化时 rAF 停走。
+// 通知后台）。magpie 限制页面每秒最多设一次 options，设多了页面会被杀
+//（「此页面已停止工作 / a page sets its options once a second at most」）；
+// 登录轮询每轮要发两次（提交请求 + 处理完置空），所以统一走 1 秒节流的
+// FIFO 队列，保证顺序且不超过速率上限。
+let lastSetAt = 0
+const setQueue = []
+let setPumping = false
+const pumpSet = () => {
+  if (setPumping) return
+  const now = Date.now()
+  if (now - lastSetAt < 1000) return setTimeout(pumpSet, 1020 - (now - lastSetAt))
+  const p = setQueue.shift()
+  if (!p) return
+  setPumping = true
+  lastSetAt = Date.now()
+  try { magpie.options.set(p) } catch {} finally { setPumping = false
+    setTimeout(pumpSet, 20)
+  }
+}
+const setOpts = (patch) => { setQueue.push(patch); pumpSet() }
+// 用 rAF 判断自己是否真的被渲染：切走 / magpie 最小化时 rAF 停走。
 // 切回本页时发一次唤醒（后台补一轮，45 秒防抖）；切走后不发任何东西，
 // 也不再读数据——余量刷新随之暂停；领取任务由后台按 intervalMin 独立轮询。
 let rafAt = Date.now()
@@ -58,7 +78,7 @@ setInterval(() => {
   if (!wake && Date.now() - hbAt < 5 * 60_000) return
   pokeId = "p" + Date.now()
   hbAt = Date.now()
-  try { magpie.options.set({ request: { action: "page-seen", id: pokeId, wake } }) } catch { pokeId = null }
+  try { setOpts({ request: { action: "page-seen", id: pokeId, wake } }) } catch { pokeId = null }
 }, 3_000)
 
 // 版本号一行：插件自身版本 + 这次请求带的 ZCode 版本（及来源）
@@ -187,14 +207,14 @@ function render(snap) {
     myRequestId = null
     pokeId = null
     clearedRequest = lr
-    try { magpie.options.set({ request: null }) } catch {}
+    try { setOpts({ request: null }) } catch {}
     if (mine) {
       $("msg").textContent = "已执行"
       setTimeout(() => { $("msg").textContent = "" }, 2500)
     }
   } else if (lr && !myRequestId && !pokeId && lr !== clearedRequest) {
     clearedRequest = lr
-    try { magpie.options.set({ request: null }) } catch {}
+    try { setOpts({ request: null }) } catch {}
   }
 }
 
@@ -372,7 +392,7 @@ function send(action, patch) {
   myRequestId = "r" + Date.now()
   const request = { id: myRequestId, action, ...(patch ? { patch } : {}) }
   try {
-    magpie.options.set({ request })
+    setOpts({ request })
     $("msg").textContent = "已提交…"
   } catch (e) { $("msg").textContent = "提交失败：" + e.message }
 }
