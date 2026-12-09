@@ -1,7 +1,8 @@
 # zcode-gift — ZCode 礼包助手（本地 magpie 插件）
 
 多账号额度卡片（各套餐总量/余量）、礼包定时轮询与自动领取、领取记录面板。
-**本地插件，不上 npm、不进社区 registry。**
+**本地插件，不上 npm、不进社区 registry；通过 GitHub 安装。**
+本仓库是 [FireLv/magpie-zcode-gift](https://github.com/FireLv/magpie-zcode-gift) v0.3.0 的增强 fork（当前 v0.3.1），修复了上游 issue #1 的 sidecar 挂死/面板无响应问题，变更见文末。
 
 ## 功能
 
@@ -28,8 +29,10 @@
 从 GitHub 安装：
 
 ```sh
-magpie plugin add github:FireLv/magpie-zcode-gift
+magpie plugin add github:hqq-hqq/magpie-zcode-gift
 ```
+
+> 上游原版：`magpie plugin add github:FireLv/magpie-zcode-gift`（无本 fork 的修复）。
 
 更新：
 
@@ -41,6 +44,11 @@ magpie plugin update
 
 账号不需要单独登录：任务直接读 magpie 里已有的 `zcode` 供应商登录态。
 面板在侧栏 **ZCode 礼包**；领取任务默认禁用，面板中「启用任务」后才运行。
+
+装好后两件事：
+
+1. **版本号来源选 `github`**（面板设置里）：服务端按 `X-ZCode-App-Version` 过滤投递，低于门槛（当前 4.0.0）会表现为「无可领礼包」而不是报错。
+2. **确认本机有 Chrome 或 Edge**：人机验证走隐藏有头 Chrome 的阿里云无痕通道，headless 会被服务端拒绝（F001）。
 
 ## 数据
 
