@@ -10,6 +10,7 @@ import { attestation, captchaConfig } from "./lib/captcha.mjs"
 import { batchOf, isGiftPlan } from "./lib/reconcile.mjs"
 import { reasonText } from "./lib/reasons.mjs"
 import { fmtTokens } from "./lib/units.mjs"
+import { loadCredentials } from "./lib/login.mjs"
 
 // 插件自身版本（面板展示用）：直接读同目录的 package.json
 const PLUGIN_VERSION = (() => {
@@ -60,15 +61,30 @@ export const providerAccounts = () => {
   return out
 }
 
+// 插件自己登录的账号（credentials.json）。放在账号链最前面：
+// 它是用户在面板里亲手加的，优先于 magpie 里跟随客户端的那批。
+export const pluginAccounts = () => {
+  try {
+    return loadCredentials().map((a) => ({
+      key: `plugin:${a.accountId}`,
+      id: `plugin:${a.accountId}`,
+      name: a.name || `插件独立登录 · ${a.accountId}`,
+      site: a.site ?? "zcode",
+      jwt: a.jwt,
+      device: a.device,
+      source: "plugin-login",
+    }))
+  } catch { return [] }
+}
+
 export const allAccounts = () => {
-  // 账号源只有一处：magpie 里 zcode 供应商的登录（上游 zcode 插件管的那批）。
-  // 不再并入 zcode-switch 快照，也不再单独读 ZCode 客户端凭据——
-  // 「zcode 供应商的 ZCode 登录」本身就是跟随客户端的那条。
-  const list = providerAccounts()
+  // 两个账号源：插件独立登录（优先）+ magpie 里 zcode 供应商的登录。
+  // 同一个账号（jwt sub 相同）只保留靠前的那条，所以插件登录会盖住重复的供应商账号。
+  const list = [...pluginAccounts(), ...providerAccounts()]
   const seen = new Set()
   const out = []
   for (const a of list) {
-    const uid = parseJwt(a.jwt)?.sub ?? a.jwt
+    const uid = parseJwt(a.jwt)?.sub ?? a.accountId ?? a.jwt
     if (seen.has(uid)) continue
     seen.add(uid)
     out.push(a)

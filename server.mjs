@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url"
 import { loadConfig, saveConfig, clearRecords, dataDir, loadSnapshot, writeSnapshot } from "./lib/store.mjs"
 import { tick } from "./runner.mjs"
 import { appVersion } from "./lib/zcode.mjs"
+import { pollLogin, publicAccounts, removeCredential, startLogin } from "./lib/login.mjs"
 import { VERSION_SOURCES } from "./lib/version.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -24,6 +25,9 @@ const STALL_MS = 20 * 60_000
 let lastRequestAck = null
 let lastTickAt = 0
 let lastResult = null
+// 插件独立登录：进行中的设备授权流程 + 最近一次结果（投喂给面板渲染状态）
+const loginFlows = new Map()
+let loginLast = null
 // 面板可见性信号：page-target / page-seen 每次刷新它。
 // 已收工账号的余量刷新跟随它；未收工账号的领取探测不受影响。
 let lastPageSeen = 0
@@ -37,7 +41,7 @@ const pageDataFile = () => join(here, "page", "data.js")
 // 把快照投喂给页面（沙箱页面唯一的数据入口）
 const feedPage = async () => {
   const snap = (await import("./lib/store.mjs")).loadSnapshot()
-  const body = `window.__ZG__ = ${JSON.stringify({ port: PORT, updated: Date.now(), snapshot: snap })};\n`
+  const body = `window.__ZG__ = ${JSON.stringify({ port: PORT, updated: Date.now(), snapshot: snap, login: { accounts: publicAccounts(), last: loginLast } })};\n`
   try { writeFileSync(pageDataFile(), body) } catch (e) { console.error("[zcode-gift] data.js:", e.message) }
 }
 
@@ -98,7 +102,7 @@ const server = createServer(async (req, res) => {
   try {
     if (url.pathname === "/api/status") {
       const { loadSnapshot } = await import("./lib/store.mjs")
-      return json(res, 200, { ok: true, port: PORT, av: appVersion(), lastTickAt, running, pageSeenAt: lastPageSeen || null, pageActive: panelActive(), lastRequest: lastRequestAck, snapshot: loadSnapshot() })
+      return json(res, 200, { ok: true, port: PORT, av: appVersion(), lastTickAt, running, pageSeenAt: lastPageSeen || null, pageActive: panelActive(), lastRequest: lastRequestAck, snapshot: loadSnapshot(), login: { accounts: publicAccounts(), last: loginLast } })
     }
     if (url.pathname === "/api/config" && req.method === "POST") {
       lastPageSeen = Date.now() // 面板上保存设置：人显然在看
@@ -139,6 +143,58 @@ const server = createServer(async (req, res) => {
       clearRecords()
       await feedPage()
       return json(res, 200, { ok: true })
+    }
+    if (url.pathname === "/api/login/start" && req.method === "POST") {
+      let body = ""
+      for await (const chunk of req) body += chunk
+      let provider = "zai_cn"
+      try { provider = JSON.parse(body || "{}").provider || "zai_cn" } catch {}
+      try {
+        const flow = await startLogin({ provider })
+        loginFlows.set(flow.flowId, flow)
+        loginLast = { flowId: flow.flowId, status: "pending", url: flow.url, expiresAt: flow.expiresAt, at: Date.now() }
+        await feedPage()
+        return json(res, 200, { ok: true, flowId: flow.flowId, url: flow.url, expiresAt: flow.expiresAt })
+      } catch (e) {
+        loginLast = { status: "failed", error: e?.message ?? String(e), at: Date.now() }
+        await feedPage()
+        return json(res, 200, { ok: false, error: e?.message ?? String(e) })
+      }
+    }
+    if (url.pathname === "/api/login/poll" && req.method === "POST") {
+      let body = ""
+      for await (const chunk of req) body += chunk
+      let flowId = ""
+      try { flowId = String(JSON.parse(body || "{}").flowId || "") } catch {}
+      const flow = loginFlows.get(flowId)
+      if (!flow) {
+        loginLast = { flowId, status: "failed", error: "登录流程不存在或已过期，请重新发起", at: Date.now() }
+        await feedPage()
+        return json(res, 200, { status: "failed", error: loginLast.error })
+      }
+      let out
+      try {
+        out = await pollLogin(flow)
+      } catch (e) {
+        out = { status: "failed", error: e?.message ?? String(e) }
+      }
+      if (out.status !== "pending") loginFlows.delete(flowId)
+      loginLast = { flowId, url: flow.url, at: Date.now(), ...out }
+      await feedPage()
+      return json(res, 200, out)
+    }
+    if (url.pathname === "/api/login/accounts" && req.method === "GET") {
+      return json(res, 200, { ok: true, accounts: publicAccounts() })
+    }
+    if (url.pathname === "/api/login/remove" && req.method === "POST") {
+      let body = ""
+      for await (const chunk of req) body += chunk
+      let accountId = ""
+      try { accountId = String(JSON.parse(body || "{}").accountId || "") } catch {}
+      if (!accountId) return json(res, 400, { ok: false, error: "缺少 accountId" })
+      removeCredential(accountId)
+      await feedPage()
+      return json(res, 200, { ok: true, accounts: publicAccounts() })
     }
     if (url.pathname === "/api/page-target" && req.method === "POST") {
       // 插件每次被 magpie 加载都会叫醒本服务：只标记「面板在看」。

@@ -66,7 +66,17 @@
     <div id="records" class="muted">暂无记录</div>
     <div id="records-pager" class="pager" hidden></div>
   </section>
-  <section><h2>账号套餐</h2><div id="accounts" class="muted">暂无数据</div></section>
+  <section>
+  <h2>登录账号</h2>
+  <p class="muted">插件自己登录 ZCode，不经过 magpie 的供应商登录。登录成功的账号会排进账号链最前面。</p>
+  <div class="row">
+    <button type="button" data-action="login-start">登录 ZCode 账号</button>
+    <span id="login-msg" class="muted"></span>
+  </div>
+  <div id="login-url" class="muted" hidden></div>
+  <div id="login-accounts" class="muted">暂无插件账号</div>
+</section>
+<section><h2>账号套餐</h2><div id="accounts" class="muted">暂无数据</div></section>
 
   <footer class="muted">数据由本机后台服务约每 10 分钟刷新；面板数据文件：page/data.js</footer>
 </body>

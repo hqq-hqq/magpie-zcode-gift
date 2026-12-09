@@ -99,6 +99,7 @@ function render(snap) {
   if (!$("versionSource").dataset.touched) $("versionSource").value = config.versionSource || "github"
 
   renderRecords(records, accounts, style)
+  try { renderLogin() } catch (e) { console.error(e) }
 
   const acc = $("accounts")
   if (!accounts.length) acc.textContent = "暂无数据（先在供应商里登录账号）"
@@ -329,6 +330,44 @@ function readData() {
   document.head.appendChild(s)
 }
 
+// 登录区：数据来自 window.__ZG__.login（sidecar 的 /api/status 透传）
+function renderLogin() {
+  const info = window.__ZG__?.login ?? {}
+  const last = info.last || null
+  const msg = $("login-msg")
+  const urlBox = $("login-url")
+  const list = $("login-accounts")
+  if (last) {
+    if (last.status === "pending") msg.textContent = "等待授权…请在浏览器里完成登录"
+    else if (last.status === "ready") msg.textContent = "登录成功：" + (last.account?.name ?? last.account?.accountId ?? "")
+    else if (last.status === "failed") msg.textContent = last.error || "登录失败"
+  }
+  if (last?.status === "pending" && last.url) {
+    urlBox.hidden = false
+    urlBox.innerHTML = '若浏览器没有自动打开，请手动访问：<a href="' + last.url + '" target="_blank" rel="noreferrer">打开登录页</a>'
+  } else {
+    urlBox.hidden = true
+  }
+  const accounts = info.accounts ?? []
+  if (!accounts.length) { list.textContent = "暂无插件账号"; return }
+  list.innerHTML = ""
+  for (const a of accounts) {
+    const row = document.createElement("div")
+    row.className = "account"
+    const head = document.createElement("div")
+    head.className = "account-head"
+    head.innerHTML = `<b>${a.name}</b> <span class="muted">${a.accountId}${a.tail ? " · …" + a.tail : ""}</span>`
+    const del = document.createElement("button")
+    del.type = "button"
+    del.dataset.action = "login-remove"
+    del.dataset.accountId = a.accountId
+    del.textContent = "删除"
+    head.appendChild(del)
+    row.appendChild(head)
+    list.appendChild(row)
+  }
+}
+
 function send(action, patch) {
   myRequestId = "r" + Date.now()
   const request = { id: myRequestId, action, ...(patch ? { patch } : {}) }
@@ -344,6 +383,8 @@ document.addEventListener("click", (e) => {
   if (act === "toggle") send("config", { enabled: !window.__ZG__?.snapshot?.config?.enabled })
   if (act === "run") send("run", {})
   if (act === "clear") send("config", { __clearRecords: true })
+  if (act === "login-start") send("login-start", {})
+  if (act === "login-remove") send("login-remove", { accountId: e.target?.dataset?.accountId })
   if (act === "save") {
     const intervalMin = Number($("interval").value) || 10
     const patch = { intervalMin, unitStyle: $("unitStyle").value, versionSource: $("versionSource").value }

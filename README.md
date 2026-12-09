@@ -2,12 +2,15 @@
 
 多账号额度卡片（各套餐总量/余量）、礼包定时轮询与自动领取、领取记录面板。
 **本地插件，不上 npm、不进社区 registry；通过 GitHub 安装。**
-本仓库是 [FireLv/magpie-zcode-gift](https://github.com/FireLv/magpie-zcode-gift) v0.3.0 的增强 fork（当前 v0.3.1），修复了上游 issue #1 的 sidecar 挂死/面板无响应问题，变更见文末。
+本仓库是 [FireLv/magpie-zcode-gift](https://github.com/FireLv/magpie-zcode-gift) v0.3.0 的增强 fork（当前 v0.3.2）：0.3.1 修复了上游 issue #1 的 sidecar 挂死/面板无响应问题，变更见文末。
 
 ## 功能
 
-- **账号来源**：直接复用 magpie 里 `zcode` 供应商的登录态（`plugin-auth.json` 的 `zcode` / `zcode#*`）。
-  本插件**不注册供应商、不提供登录入口、不做 OAuth**——早期版本注册过一个 `zcode-gift` 供应商，已移除；
+- **账号来源（两种，可同时用）**：
+  1. **插件独立登录**（0.3.2 起）：面板里点「登录 ZCode 账号」，走 ZCode CLI 的 OAuth 设备授权，
+     浏览器里确认后账号存到本插件自己的 `credentials.json`。账号链里排在**最前面**，与供应商账号按账号 id 去重。
+  2. **magpie 的 `zcode` 供应商登录态**（`plugin-auth.json` 的 `zcode` / `zcode#*`）：只要 magpie 里登录过就能直接用。
+  本插件**不注册供应商**——早期版本注册过一个 `zcode-gift` 供应商，已移除；
   若 magpie 的插件卡片上仍显示旧记录，属残留，删掉即可（不影响礼包任务）。
 - **额度卡片**：按套餐显示一次性礼包的「余量 / 总量」（万·亿 或 B/M）、周期套餐的用量与重置时间，
   待生效/已过期单独标注，有可领礼包时卡片给出提示行。顶部「当前持有礼包 / 当前持有总量」
@@ -42,7 +45,8 @@ magpie plugin update
 
 本地开发时也可以直接装目录：`magpie plugin add <项目路径>`。
 
-账号不需要单独登录：任务直接读 magpie 里已有的 `zcode` 供应商登录态。
+账号可以两种方式给：在面板「登录账号」区直接登录（插件自己的凭据，存 `credentials.json`），
+或者沿用 magpie 里已有的 `zcode` 供应商登录态。两边的账号会合成一条账号链，重复的只留插件登录那条。
 面板在侧栏 **ZCode 礼包**；领取任务默认禁用，面板中「启用任务」后才运行。
 
 装好后两件事：
@@ -53,6 +57,7 @@ magpie plugin update
 ## 数据
 
 - 配置与记录：`%APPDATA%\zcode-gift\`（config.json / records.json / snapshot.json）
+- 插件登录的账号：`%APPDATA%\zcode-gift\credentials.json`（权限尽量收到 0600；面板与接口只返回脱敏视图，不回传 jwt）
 - 页面快照：插件目录 `page/data.js`（sidecar 投喂，页面唯一数据来源）
 
 ## 版本号来源（config.versionSource）
@@ -86,6 +91,24 @@ balance 接口同时服务「余量显示」和「领取时的已持有判断」
 - preview 接口有突发限速（429 + retry-after: 1s），runner 已做单次重试；请勿把间隔调到 1 分钟以下高频跑。
 - magpie 上游明确不在官方插件里做自动领取；本插件为本地自用，风险自负。
 
+## v0.3.2 变更（2026-12-09）
+
+**新增：插件独立登录**
+
+- `lib/login.mjs`：ZCode CLI OAuth 设备授权（init → 浏览器确认 → poll → 用 token 调 balance 验证 → 落盘）。
+  上游请求同样是 15s 超时；`fetchImpl` 可注入，单测全 mock 不联网。
+- 账号存 `%APPDATA%\zcode-gift\credentials.json`，与 magpie 的 `plugin-auth.json` 互不影响；
+  同 accountId / 同 device 覆盖，不追加。
+- `runner.allAccounts()` 账号链最前面接插件账号，并按账号 id 去重（插件登录优先）。
+- 面板新增「登录账号」区：按钮发起登录 → 自动打开系统浏览器（打不开就把链接显示在面板）→ 每 3 秒轮询直到成功/失败，列表可删除。
+- server 新增 `/api/login/start`、`/api/login/poll`、`/api/login/accounts`、`/api/login/remove`。
+- 任务开关仍然默认关闭：登录功能与领取任务解耦，关着也能登录、看账号。
+- `lib/zcode.mjs` 的 `fetchT`/`balance` 支持注入 `fetchImpl`（只为可测，行为不变）。
+
+## v0.3.2 变更（2026-12-09）
+
+- **插件独立登录**：不依赖 magpie 的 zcode 登录态，面板「登录账号」走 ZCode CLI 的 OAuth 设备授权流程（浏览器完成授权后自动落盘）；支持多个插件账号、按账号删除，与 magpie 登录态账号自动去重。
+
 ## v0.3.1 变更（2026-12-09）
 
 **修复（对应 issue #1「sidecar 挂死 / 面板无响应」）**
@@ -113,3 +136,4 @@ balance 接口同时服务「余量显示」和「领取时的已持有判断」
 - `gateC-appversion.mjs`：复现官方 appVersion() 并对比本插件实发版本。
 - `balance-check.mjs`：只读拉一次 balance 打印持有计划。
 - `claim-once.mjs`：**真实单次 claim POST 调试工具**（带 attestation，领真名额），仅在人工盯守下使用；日常领取请走插件任务开关。
+- `login-probe.mjs`：只跑一次登录 init（不轮询），打印 `flow_id` 与授权链接，用于手工验登录协议。

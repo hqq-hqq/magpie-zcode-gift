@@ -24,11 +24,17 @@ const portOf = (options) => {
 const base = (port) => `http://127.0.0.1:${port}`
 
 // 页面快照：沙箱页面不能联网，靠这个文件投喂
-const feedDataFile = (port) => {
+const feedDataFile = async (port) => {
   try {
     const snap = loadSnapshot()
+    // 登录态也走这条投喂链：页面读不到网络，只能读这个文件
+    let login = { accounts: [], last: null }
+    try {
+      const st = await rpc(port, "/api/status")
+      if (st?.login) login = st.login
+    } catch {}
     mkdirSync(join(here, "page"), { recursive: true })
-    writeFileSync(join(here, "page", "data.js"), `window.__ZG__ = ${JSON.stringify({ port, updated: Date.now(), snapshot: snap })};\n`)
+    writeFileSync(join(here, "page", "data.js"), `window.__ZG__ = ${JSON.stringify({ port, updated: Date.now(), snapshot: snap, login })};\n`)
   } catch {}
 }
 
@@ -78,6 +84,32 @@ const rpc = async (port, path, body) => {
   return value
 }
 
+// 打开系统浏览器；失败就把链接留给面板手动点
+const openBrowser = (url) => {
+  try {
+    const [cmd, args] = process.platform === "win32"
+      ? ["cmd", ["/c", "start", "", url]]
+      : process.platform === "darwin" ? ["open", [url]] : ["xdg-open", [url]]
+    spawn(cmd, args, { detached: true, stdio: "ignore" }).unref()
+    return true
+  } catch (e) {
+    console.error("[zcode-gift] 打开浏览器失败:", e?.message ?? e)
+    return false
+  }
+}
+
+// 登录发起后每 3 秒问一次结果，直到 ready/failed（上限约 5 分钟）
+const watchLogin = async (port, flowId) => {
+  for (let i = 0; i < 100; i++) {
+    await new Promise((r) => setTimeout(r, 3000))
+    let out
+    try { out = await rpc(port, "/api/login/poll", { flowId }) } catch (e) { out = { status: "failed", error: e?.message ?? String(e) } }
+    await feedDataFile(port)
+    if (out?.status !== "pending") return out
+  }
+  return { status: "failed", error: "登录超时，请重新发起" }
+}
+
 export const ZcodeGiftPlugin = async (input, options = {}) => {
   const port = portOf(options)
   feedDataFile(port)
@@ -91,6 +123,13 @@ export const ZcodeGiftPlugin = async (input, options = {}) => {
     try {
       const body = typeof request === "string" ? JSON.parse(request) : request
       if (body?.action === "run") await rpc(port, "/api/run", { id: body.id })
+      else if (body?.action === "login-start") {
+        const out = await rpc(port, "/api/login/start", { provider: body.provider })
+        if (out?.ok && out.url) {
+          if (!openBrowser(out.url)) console.error("[zcode-gift] 请手动打开登录页:", out.url)
+          void watchLogin(port, out.flowId) // 不阻塞插件加载
+        }
+      } else if (body?.action === "login-remove") await rpc(port, "/api/login/remove", { accountId: body.patch?.accountId ?? body.accountId })
       else if (body?.action === "config") await rpc(port, "/api/config", { ...(body.patch ?? {}), id: body.id })
       else if (body?.action === "page-seen") await rpc(port, "/api/page-seen", { id: body.id, wake: body.wake === true }).catch(() => {})
       feedDataFile(port)
