@@ -104,6 +104,12 @@ const claimPlan = async (account, plan, cfg) => {
     else { entry.status = "failed"; entry.reason = reasonText(`code ${r.code} ${r.msg}`.trim()) }
   } catch (e) {
     const msg = String(e?.message ?? e)
+    if (e?.code === "NO_CHROME") {
+      // 本机没有 Chrome/Edge：不是账号/网络问题，跳过自动领取并提示去 App 里领
+      entry.status = "skipped"
+      entry.reason = msg
+      return entry
+    }
     if (/^captcha (failed|error)/i.test(msg) || /^captcha timed out/i.test(msg)) entry.status = "captcha"
     entry.reason = reasonText(msg).slice(0, 200)
   }
@@ -296,7 +302,8 @@ export const tick = async ({ force = false, panelActive = true } = {}) => {
         reason: "已持有（面板启用前由客户端或脚本领取）",
       })))
     }
-    saveConfig({ ...cfg, bootstrapped: true })
+    // 现取配置再写：tick 期间面板可能刚点了「立即领取」，不能把它的 lastRequest 覆盖掉
+    saveConfig({ ...loadConfig(), bootstrapped: true })
   }
 
   if (dailyWrite) saveDaily(trimDaily(daily))
@@ -318,7 +325,8 @@ export const tick = async ({ force = false, panelActive = true } = {}) => {
   const rv = remoteVersionInfo()
   writeSnapshot({
     updated: Date.now(),
-    config: { enabled: cfg.enabled, intervalMin: cfg.intervalMin, unitStyle: cfg.unitStyle, versionSource: cfg.versionSource, lastRequest: cfg.lastRequest },
+    // lastRequest 现取：tick 跑到一半时面板点了「立即领取」，快照不能把它覆盖回旧 id
+    config: { enabled: cfg.enabled, intervalMin: cfg.intervalMin, unitStyle: cfg.unitStyle, versionSource: cfg.versionSource, lastRequest: loadConfig().lastRequest },
     version: { plugin: PLUGIN_VERSION, app: appVersion(), source: cfg.versionSource, remote: rv.version, via: rv.via, error: rv.error, checkedAt: rv.at || null },
     stats, accounts: accountViews, records: all.slice().reverse(),
   })

@@ -14,6 +14,14 @@ const here = dirname(fileURLToPath(import.meta.url))
 const PORT = Number(process.env.ZCODE_GIFT_PORT) || 3455
 
 let running = false
+// 看门狗：tick 可能挂住（Chrome/CDP 不返回、上游不响应）。running 永久为真之后，
+// 每次「立即领取」都会立刻带着旧结果返回、再也不会真正跑一轮，所以按时间自愈。
+let runningSince = 0
+const STALL_MS = 20 * 60_000
+// 面板请求回执：面板点一次按钮就带一个 id，快照里出现同一个 id 才算被处理。
+// tick 结束时会整块重写快照（config 来自它启动时读的配置），所以回执要记在内存里，
+// tick 收尾后再补写一次，否则刚受理的 id 会被旧快照覆盖、按钮看起来永远没反应。
+let lastRequestAck = null
 let lastTickAt = 0
 let lastResult = null
 // 面板可见性信号：page-target / page-seen 每次刷新它。
@@ -34,8 +42,14 @@ const feedPage = async () => {
 }
 
 const drive = async ({ force = false, panelActive: panelActiveOverride } = {}) => {
+  if (running && runningSince && Date.now() - runningSince > STALL_MS) {
+    console.error("[zcode-gift] tick 已运行", Math.round((Date.now() - runningSince) / 60_000), "分钟，看门狗重置 running")
+    running = false
+    runningSince = 0
+  }
   if (running) return lastResult
   running = true
+  runningSince = Date.now()
   try {
     lastResult = await tick({ force, panelActive: panelActiveOverride ?? panelActive() })
     lastTickAt = Date.now()
@@ -44,8 +58,29 @@ const drive = async ({ force = false, panelActive: panelActiveOverride } = {}) =
     console.error("[zcode-gift] tick:", e?.message ?? e)
   } finally {
     running = false
+    runningSince = 0
   }
   return lastResult
+}
+
+// 记录面板请求 id：内存（状态接口）+ 配置（跨进程重启）+ 现有快照（页面立即可见）
+const markRequest = (id) => {
+  lastRequestAck = id
+  try {
+    const cfg = loadConfig()
+    if (cfg.lastRequest !== id) saveConfig({ ...cfg, lastRequest: id })
+  } catch (e) {
+    console.error("[zcode-gift] saveConfig(lastRequest):", e?.message ?? e)
+  }
+  try {
+    const snap = loadSnapshot()
+    if (snap?.config && snap.config.lastRequest !== id) {
+      snap.config.lastRequest = id
+      writeSnapshot(snap)
+    }
+  } catch (e) {
+    console.error("[zcode-gift] writeSnapshot(lastRequest):", e?.message ?? e)
+  }
 }
 
 const json = (res, code, value) => {
@@ -63,7 +98,7 @@ const server = createServer(async (req, res) => {
   try {
     if (url.pathname === "/api/status") {
       const { loadSnapshot } = await import("./lib/store.mjs")
-      return json(res, 200, { ok: true, port: PORT, av: appVersion(), lastTickAt, running, pageSeenAt: lastPageSeen || null, pageActive: panelActive(), snapshot: loadSnapshot() })
+      return json(res, 200, { ok: true, port: PORT, av: appVersion(), lastTickAt, running, pageSeenAt: lastPageSeen || null, pageActive: panelActive(), lastRequest: lastRequestAck, snapshot: loadSnapshot() })
     }
     if (url.pathname === "/api/config" && req.method === "POST") {
       lastPageSeen = Date.now() // 面板上保存设置：人显然在看
@@ -86,8 +121,19 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/run" && req.method === "POST") {
       lastPageSeen = Date.now() // 面板上点「立即领取」：人显然在看，收工账号也全量探测
-      const r = await drive({ force: true, panelActive: true })
-      return json(res, 200, { ok: true, ...r })
+      // 先回执请求 id 再起 tick：一轮 tick 要跑验证码/多个账号，不能把按钮的反馈压在它上面。
+      let body = ""
+      for await (const chunk of req) body += chunk
+      let patch = {}
+      try { patch = JSON.parse(body || "{}") } catch { patch = {} }
+      const reqId = typeof patch.id === "string" && patch.id ? patch.id : null
+      if (reqId) markRequest(reqId)
+      // tick 在后台跑：请求已经拿到受理回执，页面靠快照 config.lastRequest 确认跑过。
+      // tick 收尾会整块重写快照，所以结束后再把回执补写一次并喂页面。
+      drive({ force: true, panelActive: true })
+        .catch(() => {})
+        .finally(() => { if (reqId) markRequest(reqId); feedPage().catch(() => {}) })
+      return json(res, 200, { ok: true, id: reqId, accepted: true, running })
     }
     if (url.pathname === "/api/records/clear" && req.method === "POST") {
       clearRecords()
@@ -112,6 +158,7 @@ const server = createServer(async (req, res) => {
       const patch = JSON.parse(body || "{}")
       lastPageSeen = Date.now()
       if (typeof patch.id === "string" && patch.id) {
+        lastRequestAck = patch.id
         const cfg = loadConfig()
         if (cfg.lastRequest !== patch.id) {
           saveConfig({ ...cfg, lastRequest: patch.id })

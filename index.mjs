@@ -10,11 +10,11 @@
 //
 // 结构：本文件是「带路 + 工具」层；真正的任务与数据在常驻 sidecar（server.mjs + runner.mjs）。
 import { spawn } from "node:child_process"
-import { writeFileSync, mkdirSync } from "node:fs"
+import { writeFileSync, mkdirSync, openSync, closeSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { setTimeout as delay } from "node:timers/promises"
-import { loadSnapshot } from "./lib/store.mjs"
+import { loadSnapshot, dataDir } from "./lib/store.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const portOf = (options) => {
@@ -39,13 +39,24 @@ const sidecarUp = async (port) => {
   } catch { return false }
 }
 
+// sidecar 是常驻进程：stdio ignore 会把它的错误全丢掉，改成追加写日志文件
+const openSidecarLog = () => {
+  try {
+    const dir = dataDir()
+    mkdirSync(dir, { recursive: true })
+    return openSync(join(dir, "sidecar.log"), "a")
+  } catch { return null }
+}
+
 const ensureSidecar = async (port) => {
   if (await sidecarUp(port)) return true
+  const logFd = openSidecarLog()
   const child = spawn(process.execPath, [join(here, "server.mjs")], {
     detached: true,
-    stdio: ["ignore", "ignore", "ignore"],
+    stdio: ["ignore", logFd ?? "ignore", logFd ?? "ignore"],
     env: { ...process.env, ZCODE_GIFT_PORT: String(port) },
   })
+  if (logFd !== null) { try { closeSync(logFd) } catch {} }
   child.unref()
   for (let i = 0; i < 40; i++) {
     await delay(150)
@@ -79,7 +90,7 @@ export const ZcodeGiftPlugin = async (input, options = {}) => {
   if (request) {
     try {
       const body = typeof request === "string" ? JSON.parse(request) : request
-      if (body?.action === "run") await rpc(port, "/api/run", {})
+      if (body?.action === "run") await rpc(port, "/api/run", { id: body.id })
       else if (body?.action === "config") await rpc(port, "/api/config", { ...(body.patch ?? {}), id: body.id })
       else if (body?.action === "page-seen") await rpc(port, "/api/page-seen", { id: body.id, wake: body.wake === true }).catch(() => {})
       feedDataFile(port)

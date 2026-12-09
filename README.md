@@ -77,3 +77,31 @@ balance 接口同时服务「余量显示」和「领取时的已持有判断」
 - 领取接口需要阿里云人机验证 attestation；无痕通过依赖本机 Chrome（`--headless` 会被 F001 拒绝）。
 - preview 接口有突发限速（429 + retry-after: 1s），runner 已做单次重试；请勿把间隔调到 1 分钟以下高频跑。
 - magpie 上游明确不在官方插件里做自动领取；本插件为本地自用，风险自负。
+
+## v0.3.1 变更（2026-12-09）
+
+**修复（对应 issue #1「sidecar 挂死 / 面板无响应」）**
+
+- 上游五个 fetch（preview/balance/claim/reportActivation/marketing）统一 15s `AbortSignal.timeout`，超时抛 `ETIMEDOUT` 而不是永久挂起（`lib/zcode.mjs`）。
+- 找不到 Chrome/Edge 时不再 `process.exit(2)` 杀死 sidecar：`lib/captcha.mjs` 抛 `NO_CHROME`，runner 记 `status="skipped"` 并提示去 App 手动领取。
+- `server.mjs` 的 `drive()` 增加 `runningSince` + 20 分钟卡死看门狗，finally 必清 running 标记。
+- 面板「立即领取」改为先回 `200 {ok,id}` 再后台执行，`lastRequest` 全链路回填，按钮不再"没反应"。
+- detached sidecar 的 stdout/stderr 落盘 `<dataDir>/sidecar.log`，错误可见。
+- `lib/captcha.mjs` 的 client/configs 请求接 15s 超时（`timedFetch`）。
+
+**版本头**
+
+- `X-ZCode-App-Version` 走官方链：环境变量 `ZCODE_GIFT_APP_VERSION` → `~/.zcode/v2/runtime/provider` 已装版本 → 取大 → FALLBACK。低于服务端门槛（当前 4.0.0）时营销投递会被过滤成空列表（表现为"无可领礼包"而非报错），建议显式设置 `ZCODE_GIFT_APP_VERSION=4.0.0`。
+
+**实测记录（2026-12-09）**
+
+- `captcha.enabled=true`（region=cn）时，隐藏有头 Chrome + CDP 生成的阿里云 attestation 被 `/billing/claim` 接受（HTTP 200 code=0，非 3007）。自动领取链路端到端可用。
+
+**tools/ 诊断脚本**（全部只读，除 claim-once 外不发任何写请求）
+
+- `gate-credentials.mjs`：枚举凭据链（~/.zcode/v2 → plugin-auth.json 的 zcode/zcode#N → ~/.zcode-switch），token 不落盘不打印。
+- `gateA-captcha.mjs`（`--remote` 联网）：captcha.enabled/sceneId/region 实值。
+- `gateB-attestation.mjs`：凭据 + Chrome 探测 + 只读 GET（configs/marketing），READY/BLOCKED/UNTESTABLE。
+- `gateC-appversion.mjs`：复现官方 appVersion() 并对比本插件实发版本。
+- `balance-check.mjs`：只读拉一次 balance 打印持有计划。
+- `claim-once.mjs`：**真实单次 claim POST 调试工具**（带 attestation，领真名额），仅在人工盯守下使用；日常领取请走插件任务开关。
