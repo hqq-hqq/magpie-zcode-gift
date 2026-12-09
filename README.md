@@ -45,6 +45,25 @@ magpie plugin update
 
 本地开发时也可以直接装目录：`magpie plugin add <项目路径>`。
 
+### Linux（无桌面 / 服务器）
+
+Linux 下没有系统 Chrome 时，装一份 Chrome for Testing（无需 sudo）即可，插件会自动发现：
+
+```bash
+VER=$(curl -s https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1)
+curl -sL -o /tmp/cft.zip "https://storage.googleapis.com/chrome-for-testing-public/$VER/linux64/chrome-linux64.zip"
+mkdir -p ~/chrome-cft && (cd ~/chrome-cft && unzip -qo /tmp/cft.zip)
+```
+
+无 `DISPLAY` 时插件会自动拉起 Xvfb（`Xvfb` 在 PATH，或用 `ZCODE_XVFB_PATH` 指定）。也可手动指定：
+
+```bash
+export ZCODE_CHROME_PATH=$HOME/chrome-cft/chrome-linux64/chrome
+export ZCODE_XVFB_PATH=/path/to/Xvfb   # 例如 conda 装的 xorg-x11-server-xvfb-cos7-x86_64
+```
+
+Linux 下 Chrome 以 `--no-sandbox` 启动（仅本机自用场景）。
+
 账号可以两种方式给：在面板「登录账号」区直接登录（插件自己的凭据，存 `credentials.json`），
 或者沿用 magpie 里已有的 `zcode` 供应商登录态。两边的账号会合成一条账号链，重复的只留插件登录那条。
 面板在侧栏 **ZCode 礼包**；领取任务默认禁用，面板中「启用任务」后才运行。
@@ -90,6 +109,10 @@ balance 接口同时服务「余量显示」和「领取时的已持有判断」
 - 领取接口需要阿里云人机验证 attestation；无痕通过依赖本机 Chrome（`--headless` 会被 F001 拒绝）。
 - preview 接口有突发限速（429 + retry-after: 1s），runner 已做单次重试；请勿把间隔调到 1 分钟以下高频跑。
 - magpie 上游明确不在官方插件里做自动领取；本插件为本地自用，风险自负。
+
+## v0.3.3 变更（2026-12-09）
+
+- **Linux 支持**：`CHROME_CANDIDATES` 增加 Linux 路径并自动发现 `~/chrome-cft/chrome-linux64/chrome`；无 `DISPLAY` 时自动拉起 Xvfb（`ZCODE_XVFB_PATH` 可指定）；Linux 下 Chrome 以 `--no-sandbox --disable-dev-shm-usage --disable-gpu` 启动。无桌面服务器实测 attestation 通过（阿里云无痕 param 正常返回）。
 
 ## v0.3.2 变更（2026-12-09）
 
